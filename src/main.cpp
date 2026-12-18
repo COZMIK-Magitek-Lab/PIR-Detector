@@ -1,7 +1,12 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_now.h>
+#include <esp_now_manager.hpp>
+#include <packets.h>
+#ifdef CARDPUTER
 #include <M5Unified.h>
 #include <M5Cardputer.h>
+#endif
 #include "Messages.hpp"
 
 #include <FastLED.h>
@@ -19,6 +24,13 @@ const char * ntp_server = "pool.ntp.org";
 const long cst_offset_sec = -6 * 3600; // Central Time Zone (UTC-6) daylight savings. 
 float detect_beep_frequency = 2000;
 
+// ESP NOW
+uint8_t cardputer_address[] = {0xc0, 0x4e, 0x30, 0x13, 0x05, 0x20};
+uint8_t esp32s3_zero_address[] = {0xe4, 0xb3, 0x23, 0xfa, 0x27, 0x20};
+uint8_t fat_esp8266_address[] = {0x50, 0x02, 0x91, 0xC3, 0x3A, 0x5D};
+uint8_t all_address[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; // Special MAC address used to send packets to all nearby devices.
+struct_message esp_now_message = {};
+
 const unsigned long motionDebounceTime = 20 * 1000; // 20 seconds in milliseconds
 const unsigned long silenceModeCooldown= 30 * 1000; // 30 seconds in milliseconds
 bool lastMotionState = LOW;
@@ -34,6 +46,27 @@ const char * regularMessage  = "Motion detected at the front desk!";
 const char * silenceModeMessage = "Someone is waiting at the desk.";
 
 Messages messages(webhook_url);
+
+// ESP NOW send callback
+void on_data_sent(const uint8_t *mac_addr, esp_now_send_status_t sendStatus) {
+    Serial.print("Last Packet Send Status: ");
+    if (sendStatus == 0){
+        Serial.println("Delivery success");
+    }
+    else{
+        Serial.println("Delivery fail");
+    }
+}
+
+void prepare_packet() {
+    esp_now_message.silent_trigger = silenceMode;
+    #ifdef CARDPUTER
+    esp_now_message.battery_level = M5Cardputer.Power.getBatteryLevel();
+    #else
+    esp_now_message.battery_level  = 0;
+    #endif
+    strcpy(esp_now_message.mac_address, WiFi.macAddress().c_str());
+}
 
 void setupTime() {
     configTime(cst_offset_sec, 3600, ntp_server);
@@ -79,6 +112,12 @@ void executeAlert() {
     if (!userMuted && !silenceMode) {
         M5.Speaker.tone(detect_beep_frequency, 200); // Play a tone to indicate motion detected
     }
+
+    prepare_packet();
+    Serial.println("Sending esp now packet");
+    esp_err_t message_error;
+    message_error = esp_now_send(esp32s3_zero_address, (uint8_t *) &esp_now_message, sizeof(esp_now_message));
+    Serial.println("Send Status: " + String(message_error));
 
     // sendDiscordMessage("Motion Detected at the front desk!");
     messages.sendNTFYMessage(silenceMode ? silenceModeMessage : regularMessage);
@@ -132,16 +171,17 @@ void checkSensor() {
 }
 
 void setup() {
+    pinMode(PIR_PIN, INPUT_PULLDOWN); // HC-SR501 outputs HIGH when motion is detected.
     M5Cardputer.begin(M5.config(), true);
     M5Cardputer.Keyboard.begin();
     // M5.begin();
     M5.Lcd.setBrightness(0);
-
     FastLED.addLeds<WS2812, LED_DATA_PIN, GRB>(leds, NUM_LEDS);
 
     Serial.begin(115200);
 
     Serial.println("Connecting to WiFi...");
+    WiFi.mode(WIFI_AP_STA); // Required for using ESP NOW and ip over wifi at the same time.
     WiFi.begin(ssid, password);
 
     // Program will be stuck here until connected to WiFi
@@ -154,9 +194,11 @@ void setup() {
     if (WiFi.status() == WL_CONNECTED) {
         Serial.println("\nConnected to WiFi!");
         setupTime();
-        messages.sendNTFYMessage("PIR Detector is now online!");
+        messages.sendNTFYMessage("PIR Detector is now online! WiFi Channel: " + String(WiFi.channel()));
     }
-    pinMode(PIR_PIN, INPUT_PULLDOWN); // HC-SR501 outputs HIGH when motion is detected.
+
+    esp_now_man.begin(true, WiFi.channel(), nullptr, on_data_sent);
+    esp_now_man.register_peer(esp32s3_zero_address, WiFi.channel(), false);
 
     messages.sendNTFYMessage("PIR device warming for 1 minute...");
     leds[0] = CRGB::Red; // Set LED to red to indicate warming up
