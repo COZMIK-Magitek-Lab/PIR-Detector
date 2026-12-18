@@ -7,5 +7,7 @@
 // Making the struct packed prevents the compiler from adding any sort of padding between variables.
 // Otherwise, you would need to order the variables from biggest size to smallest in the struct.
 typedef struct __attribute__((packed)) struct_message {
-    char message[32];
+    bool silent_trigger;
+    uint8_t battery_level;
+    char mac_address[18];
 } struct_message;
